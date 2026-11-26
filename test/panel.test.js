@@ -31,6 +31,7 @@ async function panel(pins = [{ id: 'docs', title: 'Docs', url: 'https://example.
     };
   };
   const document = target();
+  const window = target();
   const createElement = (tag) => {
     const node = {
       ...target(), tagName: tag.toUpperCase(), dataset: {}, className: '', value: '',
@@ -116,6 +117,7 @@ async function panel(pins = [{ id: 'docs', title: 'Docs', url: 'https://example.
   chrome.tabs.query = async () => liveTabs.filter((tab) => tab.active);
   runInNewContext(`${settings}\n${icons.replace('export function glyph', 'function glyph')}\n${source.replace(/^import .*;\r?\n/gm, '')}`, {
     ...model, chrome, document, URL, URLSearchParams, location: { search: isOverlay ? '?window=7' : '' },
+    window,
     navigator: { clipboard: { writeText: async (text) => { copied.push(text); } } },
     parent: { postMessage: (message) => messages.push(message) },
     setTimeout: (callback) => timers.push(callback),
@@ -125,7 +127,7 @@ async function panel(pins = [{ id: 'docs', title: 'Docs', url: 'https://example.
   assert.equal(ids.get('pins').children.length, pins.length);
   messages.length = 0;
   return {
-    messages, runtimeMessages, pin: ids.get('pins').children[0], document, copied,
+    messages, runtimeMessages, window, pin: ids.get('pins').children[0], document, copied,
     activateTab(tab) { liveTabs = [tab]; onActivated({ tabId: tab.id, windowId: tab.windowId }); },
     finishTimers() { for (const callback of timers.splice(0)) callback(); },
     blurWindow() { focused = false; document.dispatchEvent({ type: 'focusout' }); },
@@ -316,3 +318,17 @@ for (const isOverlay of [false, true]) {
     assert.deepEqual(list.children.map((row) => row.children[0].dataset.focus), ['tab:10:main', 'tab:30:main']);
   });
 }
+
+test('el blur del iframe se informa salvo mientras hay un selector de archivo en uso', async () => {
+  const app = await panel();
+  const blur = () => {
+    app.messages.length = 0;
+    app.window.dispatchEvent({ type: 'blur' });
+    return app.messages.includes('zts:blurred');
+  };
+  assert.equal(blur(), true);
+  app.document.dispatchEvent({ type: 'click', target: { closest: () => ({}) } });
+  assert.equal(blur(), false);
+  app.window.dispatchEvent({ type: 'focus' });
+  assert.equal(blur(), true);
+});

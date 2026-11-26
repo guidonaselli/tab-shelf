@@ -11,12 +11,12 @@ const source = (await readFile(new URL('../background.js', import.meta.url), 'ut
   .replace(/^import ['"]\.\/src\/settings\.js['"];?\r?\n/m, '');
 const settingsSource = await readFile(new URL('../src/settings.js', import.meta.url), 'utf8');
 
-function background({ tabs, failCreate = false, closeBeforeMove, session = {} }) {
+function background({ tabs, failCreate = false, closeBeforeMove, session = {}, pins = [] }) {
   const listeners = {};
   const state = structuredClone(tabs);
   const windows = new Set(tabs.map((tab) => tab.windowId));
   const calls = [];
-  const local = { pins: [] };
+  const local = { pins: structuredClone(pins) };
   let nextId = 100;
   let focusedWindow = 1;
   const event = (name) => ({ addListener: (listener) => (listeners[name] ??= []).push(listener) });
@@ -42,6 +42,7 @@ function background({ tabs, failCreate = false, closeBeforeMove, session = {} })
       onActivated: event('activated'),
       onRemoved: event('tabRemoved'),
       onReplaced: event('replaced'),
+      onUpdated: event('updated'),
       onCreated: event('created'),
       onMoved: event('moved'),
       onAttached: event('attached'),
@@ -101,12 +102,12 @@ function background({ tabs, failCreate = false, closeBeforeMove, session = {} })
     windows,
     calls,
     get focusedWindow() { return focusedWindow; },
-    async command(command) {
+    async command(command, channel = 'tabs') {
       let response;
       let responded = false;
       let resolveResponse;
       const pending = new Promise((resolve) => { resolveResponse = resolve; });
-      const keepAlive = listeners.message[0]({ tabs: command }, {}, (value) => {
+      const keepAlive = listeners.message[0]({ [channel]: command }, {}, (value) => {
         response = structuredClone(value);
         responded = true;
         resolveResponse(response);
@@ -252,5 +253,44 @@ test('move reutiliza una auxiliar marcada después de perder la sesión', async 
     response: { ok: true }, calls: [['move', 20, 1]],
     origin: [{ id: 30, windowId: 2, active: false, url: 'about:blank#tab-shelf-placeholder' }],
     tab: { id: 20, windowId: 1, active: false, url: 'https://remote.test/', index: -1 }, originOpen: true,
+  });
+});
+
+const pinnedTabs = tabs.map((tab) => ({ ...tab, pinned: tab.id === 21 }));
+const savedPin = { id: 'saved', url: 'https://other.test/', title: 'saved', favIconUrl: '' };
+
+test('activar una pestaña fijada remota la activa en su ventana sin moverla ni crear auxiliar', async () => {
+  const app = background({ tabs: pinnedTabs });
+  const response = await app.command({ op: 'activate', tabId: 21, windowId: 1, shift: false });
+  assert.deepEqual({ response, calls: app.calls, tab: app.state.find((tab) => tab.id === 21), focused: app.focusedWindow }, {
+    response: { ok: true }, calls: [],
+    tab: { id: 21, windowId: 2, active: true, url: 'https://other.test/', pinned: true },
+    focused: 2,
+  });
+});
+
+test('abrir un pin cuya pestaña está fijada en otra ventana la activa allí sin moverla', async () => {
+  const app = background({ tabs: pinnedTabs, pins: [savedPin], session: { pinTabs: { saved: 21 } } });
+  const response = await app.command({ op: 'open', id: 'saved', windowId: 1 }, 'pins');
+  assert.deepEqual({ response, calls: app.calls, tab: app.state.find((tab) => tab.id === 21), focused: app.focusedWindow }, {
+    response: { ok: true, tabId: 21 }, calls: [],
+    tab: { id: 21, windowId: 2, active: true, url: 'https://other.test/', pinned: true },
+    focused: 2,
+  });
+});
+
+test('abrir un pin cuya pestaña no está fijada la traslada a la ventana actual', async () => {
+  const app = background({ tabs, pins: [savedPin], session: { pinTabs: { saved: 21 } } });
+  const response = await app.command({ op: 'open', id: 'saved', windowId: 1 }, 'pins');
+  assert.deepEqual({ response, calls: app.calls, window: app.state.find((tab) => tab.id === 21).windowId, focused: app.focusedWindow }, {
+    response: { ok: true, tabId: 21 }, calls: [['create', 2], ['move', 21, 1]], window: 1, focused: 1,
+  });
+});
+
+test('move explícito traslada también una pestaña fijada', async () => {
+  const app = background({ tabs: pinnedTabs });
+  const response = await app.command({ op: 'move', tabId: 21, windowId: 1 });
+  assert.deepEqual({ response, calls: app.calls, window: app.state.find((tab) => tab.id === 21).windowId }, {
+    response: { ok: true }, calls: [['create', 2], ['move', 21, 1]], window: 1,
   });
 });

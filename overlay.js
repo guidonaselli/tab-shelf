@@ -144,6 +144,17 @@
       if (ui.panel.classList.contains('open') && !hovered && !busy && !event.composedPath().includes(ui.host)) scheduleHide();
     }
   }, { capture: true, passive: true });
+  window.addEventListener('mouseout', (event) => {
+    if (!ui || event.relatedTarget) return;
+    clearTimeout(revealTimer);
+    revealTimer = 0;
+    if (ui.panel.classList.contains('open') && !busy && !holdOpen) scheduleHide();
+  });
+  // un cambio de pestaña también dispara blur: ahí la página queda oculta y el panel debe continuar en la siguiente
+  const hideIfWindowBlurred = () => setTimeout(() => {
+    if (!document.hasFocus() && document.visibilityState !== 'hidden') hide();
+  }, 100);
+  window.addEventListener('blur', hideIfWindowBlurred);
   document.addEventListener('pointerdown', (event) => {
     if (!ui) return;
     const path = event.composedPath();
@@ -168,6 +179,7 @@
     if (event.origin !== EXTENSION_ORIGIN || event.source !== ui?.frame?.contentWindow) return;
     if (event.data === 'zts:close') hide();
     else if (event.data === 'zts:focused') panelFocused = true;
+    else if (event.data === 'zts:blurred') hideIfWindowBlurred();
     else if (event.data === 'zts:busy') {
       busy = true;
       clearTimeout(hideTimer);

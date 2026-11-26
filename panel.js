@@ -82,14 +82,14 @@ async function mutatePins(command) {
 }
 
 async function loadView() {
-  const [windows, pins, current, { pinTabs = {}, placeholders = [] }] = await Promise.all([
+  const [windows, { pins = [], pinUrls = {} }, current, { pinTabs = {}, placeholders = [] }] = await Promise.all([
     chrome.windows.getAll({ populate: true, windowTypes: ['normal'] }),
-    readPins(),
+    chrome.storage.local.get(['pins', 'pinUrls']),
     currentWindowId(),
     chrome.storage.session.get(['pinTabs', 'placeholders']),
   ]);
   for (const win of windows) win.tabs = (win.tabs ?? []).filter((tab) => (tab.url || tab.pendingUrl) !== PLACEHOLDER_URL && !(placeholders.includes(tab.id) && (tab.url || tab.pendingUrl) === `chrome-extension://${chrome.runtime.id}/panel.html`));
-  const view = buildView(windows, pins, { currentWindowId: current, emptyTitle: t('emptyTabTitle'), pinTabs });
+  const view = buildView(windows, pins, { currentWindowId: current, emptyTitle: t('emptyTabTitle'), pinTabs, pinUrls });
   const tabs = view.windows.flatMap((win) => win.tabs);
   const result = await chrome.runtime.sendMessage({ tabs: { op: 'order', ids: tabs.map((tab) => tab.id) } });
   if (!result?.ok) throw new Error(result?.error || t('orderReloadRequired'));
@@ -97,7 +97,15 @@ async function loadView() {
   view.tabs = result.order.map((id) => byId.get(id)).filter(Boolean);
   const matches = view.pins.filter((pin) => !Object.hasOwn(pinTabs, pin.id) && pin.openTabId !== null)
     .map((pin) => ({ id: pin.id, tabId: pin.openTabId }));
-  if (matches.length) await mutatePins({ op: 'reconcile', matches });
+  if (matches.length) {
+    await mutatePins({ op: 'reconcile', matches });
+    const { pinTabs: confirmed = {} } = await chrome.storage.session.get('pinTabs');
+    for (const match of matches) if (!Object.hasOwn(confirmed, match.id)) confirmed[match.id] = null;
+    const refreshed = buildView(windows, pins, { currentWindowId: current, emptyTitle: t('emptyTabTitle'), pinTabs: confirmed, pinUrls });
+    const updated = new Map(refreshed.windows.flatMap((win) => win.tabs).map((tab) => [tab.id, tab]));
+    refreshed.tabs = result.order.map((id) => updated.get(id)).filter(Boolean);
+    return refreshed;
+  }
   return view;
 }
 
@@ -412,7 +420,7 @@ function subscribe() {
   chrome.storage.onChanged.addListener((changes, area) => {
     if (area === 'session' && (changes.pinTabs || changes.tabOrder || changes.placeholders)) scheduleRender();
     if (area !== 'local') return;
-    if (changes.pins) scheduleRender();
+    if (changes.pins || changes.pinUrls) scheduleRender();
     if (changes.settings) showSettings(changes.settings.newValue);
   });
 }
@@ -638,5 +646,12 @@ if (isOverlay) {
     }
   });
   document.addEventListener('focusout', () => setTimeout(reportBusy));
+  // el selector de archivo o de color de ajustes también quita el foco: cerrar ahí perdería la elección
+  let picking = false;
+  document.addEventListener('click', (event) => { picking = Boolean(event.target.closest?.('#setting-accent, #backup-export, #backup-import, #backup-file')); }, true);
+  window.addEventListener('focus', () => { picking = false; });
+  window.addEventListener('blur', () => {
+    if (!picking) parent.postMessage('zts:blurred', '*');
+  });
 }
 if (!isOverlay || params.has('focus')) $('search').focus();

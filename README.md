@@ -14,16 +14,15 @@ single, globally ordered list.
   you pick the side, width, opacity and panel background color, the size of the trigger zone and how fast it opens and closes,
   or turn it off. You can also turn it off for single sites, for example games or web apps that use the page edge.
 - **Click to bring here.** Clicking a row from another window moves that real browser tab to the current window and
-  activates it. `Shift`+click focuses its source window, including for pins. Before transferring a tab, Tab Shelf creates or reuses a protected, empty auxiliary tab in its source window; it is identified and hidden from the shared list, and survives extension reload and browser session restoration. If the source window becomes empty, use the side panel or open another tab to access Tab Shelf. If the auxiliary tab is navigated, it becomes a regular tab. Use the explicit move controls to move tabs between windows.
+  activates it. `Shift`+click focuses its source window, including for pins. Tabs pinned in the browser are never moved: clicking one focuses its window. Before transferring a tab, Tab Shelf creates or reuses a protected, empty auxiliary tab in its source window; it is identified and hidden from the shared list, and survives extension reload and browser session restoration. If the source window becomes empty, use the side panel or open another tab to access Tab Shelf. If the auxiliary tab is navigated, it becomes a regular tab. Use the explicit move controls to move tabs between windows.
 - **Close and mute.** Close a tab with its `x` button, a middle click or `Delete`. Tabs that play sound show a speaker
   button to mute them.
 - **Keyboard.** `Alt+Shift+S` shows or hides the edge panel and puts you in the search box (it falls back to the
   side panel on pages where the edge panel cannot run). Change it at `chrome://extensions/shortcuts`.
   In the search box, `Enter` opens the first result and `↓` moves into the list; `↑` and `↓` walk the rows.
-- **Shared pins.** A pin remembers its tab during the session, even as you navigate. Closing the tab keeps the pin, which reopens its saved address. After a browser or extension restart, the tab association is restored by URL and may be lost if the tab navigated.
+- **Shared pins.** A pin stays linked to its tab as it navigates during the session. After a browser restart or extension reload, Tab Shelf tries to restore the link using the last known URL; it only assigns a unique match, leaving ambiguous pins unlinked. Opening an unlinked pin uses its saved original URL. Pins and settings are retained across restarts. The settings' JSON backup exports and imports pins and settings and includes the original pin URL, not the tab's latest URL. Pins can be reordered by dragging or, while focused, with `Alt+←` / `Alt+→`; density can be compact.
 - **Move tabs between windows** with the explicit move controls on each row.
 - **Duplicates.** Tabs with the same address are dimmed and one button closes the extras, keeping the active tab and pinned tabs.
-- **Shared pins.** Pins and settings are retained across browser restarts and extension reloads. Pins can be reordered by dragging or, while focused, with `Alt+←` / `Alt+→`; a JSON **backup** (export/import of pins and settings) is in the settings. Density can be compact.
 - **Search**, light and dark themes, English and Spanish UI.
 - Also works as a regular side panel (click the toolbar icon).
 - The active tab's URL appears at the top of the panel and can be copied with its button. Panel continuity follows the active tab on `http(s)` pages.

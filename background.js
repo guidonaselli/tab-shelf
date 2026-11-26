@@ -1,4 +1,4 @@
-import { addPin, removePin, movePin, parseBackup, matchPin, PLACEHOLDER_URL } from './src/model.js';
+import { addPin, removePin, movePin, parseBackup, normalizeUrl, matchPin, pinMatches, buildView, PLACEHOLDER_URL } from './src/model.js';
 import './src/settings.js';
 import { reconcileOrder, moveInOrder } from './src/shared-order.js';
 
@@ -18,6 +18,7 @@ chrome.runtime.onInstalled.addListener(configure);
 chrome.runtime.onStartup.addListener(configure);
 
 let pinQueue = Promise.resolve();
+const pendingPinTabs = new Map();
 function queuePinWork(action) {
   const next = pinQueue.then(action);
   pinQueue = next.catch(() => {});
@@ -44,9 +45,11 @@ async function moveSafely(tab, windowId) {
 }
 
 async function activateTab(tab, windowId, shift = false) {
-  if (!shift) await moveSafely(tab, windowId);
+  // mover entre ventanas desfija la pestaña: una fijada se visita donde está
+  const stay = shift || tab.pinned;
+  if (!stay) await moveSafely(tab, windowId);
   await chrome.tabs.update(tab.id, { active: true });
-  await chrome.windows.update(shift ? tab.windowId : windowId, { focused: true });
+  await chrome.windows.update(stay ? tab.windowId : windowId, { focused: true });
 }
 
 function updateTabs(command) {
@@ -79,26 +82,52 @@ function updateTabs(command) {
   });
 }
 
+function rememberPinUrl(pinUrls, id, url) {
+  const next = normalizeUrl(url) ? url : undefined;
+  if (pinUrls[id] === next) return false;
+  if (next === undefined) delete pinUrls[id];
+  else pinUrls[id] = next;
+  return true;
+}
+
+async function resolvePins(pins, pinTabs, pinUrls, currentWindowId) {
+  const tabs = (await chrome.tabs.query({ windowType: 'normal' })).filter((tab) => !tab.incognito);
+  const ids = [...new Set(tabs.map((tab) => tab.windowId))];
+  const windows = ids.map((id) => ({ id, type: 'normal', tabs: tabs.filter((tab) => tab.windowId === id) }));
+  return { tabs, pins: buildView(windows, pins, { currentWindowId, emptyTitle: '', pinTabs, pinUrls }).pins };
+}
+
 function updatePins(command) {
   return queuePinWork(async () => {
-    const { pins = [] } = await chrome.storage.local.get('pins');
+    const { pins = [], pinUrls = {} } = await chrome.storage.local.get(['pins', 'pinUrls']);
     const { pinTabs = {} } = await chrome.storage.session.get('pinTabs');
     let sessionChanged = false;
+    let urlsChanged = false;
     let updated;
     let settings;
+    for (const id of Object.keys(pinTabs)) {
+      if (!pins.some((pin) => pin.id === id)) { delete pinTabs[id]; sessionChanged = true; }
+    }
     const result = { ok: true };
     if (['remove', 'move', 'step'].includes(command.op) && typeof command.id !== 'string') throw new Error('Invalid pin ID');
     switch (command.op) {
-      case 'add':
+      case 'add': {
         if (typeof command.tab?.url !== 'string' || (command.tab.title !== undefined && typeof command.tab.title !== 'string') || (command.tab.favIconUrl !== undefined && typeof command.tab.favIconUrl !== 'string')) throw new Error('Invalid pin');
-        updated = addPin(pins, command.tab, crypto.randomUUID());
-        if (updated !== pins && Number.isInteger(command.tab.id)) {
-          pinTabs[updated.at(-1).id] = command.tab.id;
+        if (Number.isInteger(command.tab.id) && Object.values(pinTabs).includes(command.tab.id)) break;
+        const current = Number.isInteger(command.tab.id) ? await chrome.tabs.get(command.tab.id) : command.tab;
+        const tab = { ...current, url: current.url || current.pendingUrl || '' };
+        updated = addPin(pins, tab, crypto.randomUUID());
+        if (updated !== pins && Number.isInteger(tab.id)) {
+          const id = updated.at(-1).id;
+          pinTabs[id] = tab.id;
+          urlsChanged = rememberPinUrl(pinUrls, id, tab.url || tab.pendingUrl);
           sessionChanged = true;
         }
         break;
+      }
       case 'remove':
         updated = removePin(pins, command.id);
+        urlsChanged = rememberPinUrl(pinUrls, command.id);
         if (Object.hasOwn(pinTabs, command.id)) {
           delete pinTabs[command.id];
           sessionChanged = true;
@@ -118,12 +147,15 @@ function updatePins(command) {
       }
       case 'reconcile': {
         if (!Array.isArray(command.matches)) throw new Error('Invalid pin matches');
+        const candidates = await resolvePins(pins, pinTabs, pinUrls);
         for (const item of command.matches) {
-          const pin = pins.find((entry) => entry.id === item.id);
-          if (!pin || Object.hasOwn(pinTabs, pin.id) || !Number.isInteger(item.tabId) || Object.values(pinTabs).includes(item.tabId)) continue;
+          const pin = candidates.pins.find((entry) => entry.id === item.id);
+          if (!pin || pin.openTabId !== item.tabId || Object.hasOwn(pinTabs, pin.id) || Object.values(pinTabs).includes(item.tabId)) continue;
+          const snapshot = candidates.tabs.find((entry) => entry.id === item.tabId);
           const tab = await chrome.tabs.get(item.tabId).catch(() => null);
-          if (tab && matchPin(pin, [tab], tab.windowId)) {
+          if (tab && (tab.url || tab.pendingUrl) === (snapshot?.url || snapshot?.pendingUrl)) {
             pinTabs[pin.id] = tab.id;
+            urlsChanged = rememberPinUrl(pinUrls, pin.id, tab.url || tab.pendingUrl) || urlsChanged;
             sessionChanged = true;
           }
         }
@@ -133,14 +165,26 @@ function updatePins(command) {
         const pin = pins.find((item) => item.id === command.id);
         if (!pin || !Number.isInteger(command.windowId)) throw new Error('Invalid pin or window');
         let tab;
+        const pendingId = pendingPinTabs.get(pin.id);
+        if (Number.isInteger(pendingId) && !Number.isInteger(pinTabs[pin.id]) && !Object.entries(pinTabs).some(([id, tabId]) => id !== pin.id && tabId === pendingId)) {
+          tab = await chrome.tabs.get(pendingId).catch(() => null);
+          if (tab) { pinTabs[pin.id] = tab.id; sessionChanged = true; }
+          else pendingPinTabs.delete(pin.id);
+        }
         const tabId = pinTabs[pin.id];
         if (Number.isInteger(tabId)) tab = await chrome.tabs.get(tabId);
-        if (!Object.hasOwn(pinTabs, pin.id) && Number.isInteger(command.candidateId) && !Object.values(pinTabs).includes(command.candidateId)) {
-          const candidate = await chrome.tabs.get(command.candidateId).catch(() => null);
-          if (candidate && matchPin(pin, [candidate], command.windowId)) {
-            tab = candidate;
+        if (!Object.hasOwn(pinTabs, pin.id)) {
+          const candidates = await resolvePins(pins, pinTabs, pinUrls, command.windowId);
+          const candidateId = candidates.pins.find((item) => item.id === pin.id)?.openTabId;
+          if (Number.isInteger(candidateId)) {
+            const snapshot = candidates.tabs.find((item) => item.id === candidateId);
+            tab = await chrome.tabs.get(candidateId).catch(() => null);
+            if (!tab || (tab.url || tab.pendingUrl) !== (snapshot?.url || snapshot?.pendingUrl)) throw new Error(chrome.i18n.getMessage('pinChanged'));
             pinTabs[pin.id] = tab.id;
             sessionChanged = true;
+          } else if (pinMatches(pin, pinUrls[pin.id], candidates.tabs.filter((item) => !Object.values(pinTabs).includes(item.id)),
+            (item, url) => matchPin({ ...pin, url }, [{ ...item, url: item.url || item.pendingUrl }], command.windowId)).length) {
+            throw new Error(chrome.i18n.getMessage('pinAmbiguous'));
           }
         }
         if (!tab) {
@@ -150,6 +194,7 @@ function updatePins(command) {
         } else {
           await activateTab(tab, command.windowId, command.shift === true);
         }
+        urlsChanged = rememberPinUrl(pinUrls, pin.id, tab.url || tab.pendingUrl) || urlsChanged;
         result.tabId = tab.id;
         break;
       }
@@ -164,30 +209,72 @@ function updatePins(command) {
       default:
         throw new Error('Invalid pin operation');
     }
-    if (settings) await chrome.storage.local.set({ pins: updated, settings });
-    else if (updated && updated !== pins) await chrome.storage.local.set({ pins: updated });
-    if (sessionChanged) await chrome.storage.session.set({ pinTabs });
+    if (command.op === 'open' && sessionChanged) {
+      try {
+        await chrome.storage.session.set({ pinTabs });
+      } catch (error) {
+        pendingPinTabs.set(command.id, result.tabId);
+        if (urlsChanged) await chrome.storage.local.set({ pinUrls });
+        throw error;
+      }
+      pendingPinTabs.delete(command.id);
+      sessionChanged = false;
+    }
+    const changes = {};
+    if (updated && updated !== pins) changes.pins = updated;
+    if (settings) { changes.pins = updated; changes.settings = settings; }
+    if (urlsChanged) changes.pinUrls = pinUrls;
+    if (Object.keys(changes).length) await chrome.storage.local.set(changes);
+    if (command.op === 'remove') pendingPinTabs.delete(command.id);
+    if (sessionChanged) {
+      await chrome.storage.session.set({ pinTabs });
+      for (const [id, tabId] of Object.entries(pinTabs)) {
+        if (Number.isInteger(tabId)) pendingPinTabs.delete(id);
+      }
+    }
     return result;
   });
 }
 
 function updatePinTab(removedId, replacementId) {
   return queuePinWork(async () => {
-    const { pinTabs = {}, tabOrder = [], placeholders = [] } = await chrome.storage.session.get(['pinTabs', 'tabOrder', 'placeholders']);
-    let changed = false;
-    for (const id of Object.keys(pinTabs)) {
-      if (pinTabs[id] === removedId) {
-        pinTabs[id] = replacementId;
-        changed = true;
-      }
+    for (const [id, tabId] of pendingPinTabs) {
+      if (tabId !== removedId) continue;
+      if (Number.isInteger(replacementId)) pendingPinTabs.set(id, replacementId);
+      else pendingPinTabs.delete(id);
     }
+    const { pinTabs = {}, tabOrder = [], placeholders = [] } = await chrome.storage.session.get(['pinTabs', 'tabOrder', 'placeholders']);
+    const affected = Object.keys(pinTabs).filter((id) => pinTabs[id] === removedId);
+    for (const id of affected) pinTabs[id] = replacementId;
     const update = {};
-    if (changed) update.pinTabs = pinTabs;
+    if (affected.length) update.pinTabs = pinTabs;
     if (tabOrder.includes(removedId)) update.tabOrder = [...new Set(tabOrder.map((id) => id === removedId ? replacementId : id).filter(Number.isInteger))];
     if (placeholders.includes(removedId)) update.placeholders = placeholders.filter((id) => id !== removedId);
     if (Object.keys(update).length) await chrome.storage.session.set(update);
+    if (affected.length && Number.isInteger(replacementId)) {
+      const tab = await chrome.tabs.get(replacementId).catch(() => null);
+      if (tab) {
+        const { pinUrls = {} } = await chrome.storage.local.get('pinUrls');
+        let urlsChanged = false;
+        for (const id of affected) urlsChanged = rememberPinUrl(pinUrls, id, tab.url || tab.pendingUrl) || urlsChanged;
+        if (urlsChanged) await chrome.storage.local.set({ pinUrls });
+      }
+    }
   });
 }
+
+chrome.tabs.onUpdated.addListener((tabId, change) => {
+  if (typeof change.url !== 'string') return;
+  return queuePinWork(async () => {
+    const { pinTabs = {} } = await chrome.storage.session.get('pinTabs');
+    const id = Object.keys(pinTabs).find((pinId) => pinTabs[pinId] === tabId);
+    if (!id) return;
+    const tab = await chrome.tabs.get(tabId).catch(() => null);
+    if (!tab) return;
+    const { pinUrls = {} } = await chrome.storage.local.get('pinUrls');
+    if (rememberPinUrl(pinUrls, id, tab.url || tab.pendingUrl)) await chrome.storage.local.set({ pinUrls });
+  }).catch(console.error);
+});
 
 chrome.tabs.onAttached.addListener((tabId) => chrome.tabs.sendMessage(tabId, 'zts:relocated').catch(() => {}));
 chrome.tabs.onRemoved.addListener((tabId) => updatePinTab(tabId, null));

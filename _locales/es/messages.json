@@ -5,6 +5,8 @@
   "urlCopied": { "message": "Enlace copiado." },
   "copyFailed": { "message": "No se pudo copiar el enlace." },
   "pinSaveFailed": { "message": "No se pudieron guardar los pins." },
+  "pinChanged": { "message": "La pestaña encontrada cambió. Volvé a intentarlo." },
+  "pinAmbiguous": { "message": "Hay varias pestañas o pins posibles. Cerrá los duplicados y volvé a intentarlo." },
   "orderReloadRequired": { "message": "Recargá Tab Shelf desde chrome://extensions y volvé a abrir este panel." },
   "searchPlaceholder": { "message": "Buscar pestañas" },
   "pinsHeading": { "message": "Pins" },

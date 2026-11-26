@@ -9,6 +9,94 @@ const tab = (id, windowId, url, extra = {}) => ({ id, windowId, url, title: '', 
 const win = (id, left, tabs, extra = {}) => ({ id, left, type: 'normal', incognito: false, state: 'normal', tabs, ...extra });
 const opts = { currentWindowId: 1, emptyTitle: 'New tab' };
 
+test('Calendar recupera cada cuenta en el día siguiente con la sesión vacía', () => {
+  const pins = [
+    { id: 'personal', url: 'https://calendar.google.com/calendar/u/0/r/day/2026/11/13' },
+    { id: 'work', url: 'https://calendar.google.com/calendar/u/1/r/day/2026/11/13' },
+  ];
+  const windows = [win(1, 0, [
+    tab(21, 1, 'https://calendar.google.com/calendar/u/1/r/day/2026/11/14', { active: true }),
+    tab(20, 1, 'https://calendar.google.com/calendar/u/0/r/day/2026/11/14'),
+  ])];
+  const view = buildView(windows, pins, { ...opts, pinTabs: {} });
+  assert.deepEqual(view.pins.map((pin) => [pin.id, pin.openTabId]), [['personal', 20], ['work', 21]]);
+  assert.deepEqual(view.windows[0].tabs.map((tab) => [tab.id, tab.pinId]), [[21, 'work'], [20, 'personal']]);
+});
+
+test('Calendar no recupera un pin con una pestaña de otra cuenta', () => {
+  const pins = [{ id: 'personal', url: 'https://calendar.google.com/calendar/u/0/r/day/2026/11/13' }];
+  const windows = [win(1, 0, [tab(21, 1, 'https://calendar.google.com/calendar/u/1/r/day/2026/11/14')])];
+  const view = buildView(windows, pins, { ...opts, pinTabs: {} });
+  assert.deepEqual([view.pins[0].openTabId, view.windows[0].tabs[0].pinId], [null, null]);
+});
+
+test('Calendar no recupera una fecha distinta si dos pins de la misma cuenta son ambiguos', () => {
+  const pins = [
+    { id: 'first', url: 'https://calendar.google.com/calendar/u/0/r/day/2026/11/13' },
+    { id: 'second', url: 'https://calendar.google.com/calendar/u/0/r/day/2026/11/14' },
+  ];
+  const windows = [win(1, 0, [tab(20, 1, 'https://calendar.google.com/calendar/u/0/r/day/2026/11/15')])];
+  const view = buildView(windows, pins, { ...opts, pinTabs: {} });
+  assert.deepEqual([view.pins.map((pin) => pin.openTabId), view.windows[0].tabs[0].pinId], [[null, null], null]);
+});
+
+test('Calendar reserva la fecha exacta antes de recuperar otro pin de la misma cuenta', () => {
+  const pins = [
+    { id: 'first', url: 'https://calendar.google.com/calendar/u/0/r/day/2026/11/13' },
+    { id: 'second', url: 'https://calendar.google.com/calendar/u/0/r/day/2026/11/14' },
+  ];
+  const windows = [win(1, 0, [tab(20, 1, 'https://calendar.google.com/calendar/u/0/r/day/2026/11/14')])];
+  const view = buildView(windows, pins, { ...opts, pinTabs: {} });
+  assert.deepEqual([view.pins.map((pin) => pin.openTabId), view.windows[0].tabs[0].pinId], [[null, 20], 'second']);
+});
+
+test('pinUrls buildView recupera una URL exacta única en otra ruta y otro sitio', () => {
+  const pins = [{ id: 'saved', url: 'https://example.com/original' }];
+  const windows = [win(1, 0, [tab(30, 1, 'https://other.test/live?account=personal#section')])];
+  const view = buildView(windows, pins, {
+    ...opts, pinTabs: {}, pinUrls: { saved: 'https://other.test/live?account=personal#section' },
+  });
+  assert.deepEqual([view.pins[0].openTabId, view.windows[0].tabs[0].pinId], [30, 'saved']);
+});
+
+test('pinUrls buildView no adjudica dos pestañas con la misma URL persistida', () => {
+  const pins = [{ id: 'saved', url: 'https://example.com/original' }];
+  const windows = [win(1, 0, [
+    tab(20, 1, 'https://other.test/live'),
+    tab(21, 1, 'https://other.test/live', { active: true }),
+  ])];
+  const view = buildView(windows, pins, { ...opts, pinTabs: {}, pinUrls: { saved: 'https://other.test/live' } });
+  assert.deepEqual([view.pins[0].openTabId, view.windows[0].tabs.map((tab) => tab.pinId)], [null, [null, null]]);
+});
+
+test('pinUrls buildView separa cuentas Calendar indicadas por authuser', () => {
+  const pins = [{
+    id: 'saved', url: 'https://calendar.google.com/calendar/u/0/r/day/2026/11/13?authuser=personal@example.com',
+  }];
+  const windows = [win(1, 0, [
+    tab(21, 1, 'https://calendar.google.com/calendar/u/0/r/day/2026/11/14?authuser=work@example.com', { active: true }),
+    tab(20, 1, 'https://calendar.google.com/calendar/u/0/r/day/2026/11/14?authuser=personal@example.com'),
+  ])];
+  const view = buildView(windows, pins, {
+    ...opts, pinTabs: {},
+    pinUrls: { saved: 'https://calendar.google.com/calendar/u/0/r/day/2026/11/14?authuser=personal@example.com' },
+  });
+  assert.deepEqual([view.pins[0].openTabId, view.windows[0].tabs.map((tab) => tab.pinId)], [20, [null, 'saved']]);
+});
+
+test('pinUrls Calendar recupera la última cuenta navegada en vez de la cuenta original', () => {
+  const pins = [{ id: 'saved', url: 'https://calendar.google.com/calendar/u/0/r/day/2026/11/13' }];
+  const windows = [win(1, 0, [
+    tab(20, 1, 'https://calendar.google.com/calendar/u/1/r/day/2026/11/15'),
+    tab(21, 1, 'https://calendar.google.com/calendar/u/0/r/day/2026/11/15', { active: true }),
+  ])];
+  const view = buildView(windows, pins, {
+    ...opts, pinTabs: {},
+    pinUrls: { saved: 'https://calendar.google.com/calendar/u/1/r/day/2026/11/14' },
+  });
+  assert.deepEqual([view.pins[0].openTabId, view.windows[0].tabs.map((tab) => tab.pinId)], [20, ['saved', null]]);
+});
+
 test('contrastForeground elige blanco sobre un fondo negro', () => {
   assert.equal(contrastForeground('#000000'), '#ffffff');
 });
@@ -344,3 +432,19 @@ test('parseBackup acepta solo copias de la extensión y descarta pins inválidos
   assert.equal(got.settings.side, 'right');
   assert.equal(got.settings.width, 340);
 });
+
+for (const { name, url, last, open, expected } of [
+  { name: 'una única subruta de la última URL', url: 'https://github.com/o/r', last: 'https://github.com/o/r', open: ['https://github.com/o/r/issues'], expected: 20 },
+  { name: 'la única pestaña con la URL guardada', url: 'https://a.com/inbox', last: 'https://a.com/msg/1', open: ['https://a.com/inbox'], expected: 20 },
+  { name: 'ninguna de dos subrutas posibles', url: 'https://github.com/o/r', last: 'https://github.com/o/r', open: ['https://github.com/o/r/issues', 'https://github.com/o/r/pulls'], expected: null },
+  { name: 'ninguna de dos pestañas con la URL guardada', url: 'https://a.com/inbox', last: 'https://a.com/msg/1', open: ['https://a.com/inbox', 'https://a.com/inbox'], expected: null },
+]) {
+  test(`pinUrls buildView con asociación perdida enlaza ${name}`, () => {
+    const windows = [win(1, 0, open.map((item, i) => tab(20 + i, 1, item)))];
+    const view = buildView(windows, [{ id: 'saved', url }], { ...opts, pinTabs: {}, pinUrls: { saved: last } });
+    assert.deepEqual(
+      [view.pins[0].openTabId, view.windows[0].tabs.map((item) => item.pinId)],
+      [expected, open.map((_, i) => (20 + i === expected ? 'saved' : null))],
+    );
+  });
+}

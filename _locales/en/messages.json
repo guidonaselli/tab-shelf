@@ -5,6 +5,8 @@
   "urlCopied": { "message": "Link copied." },
   "copyFailed": { "message": "Could not copy the link." },
   "pinSaveFailed": { "message": "Could not save pins." },
+  "pinChanged": { "message": "The matching tab changed. Try again." },
+  "pinAmbiguous": { "message": "More than one tab or pin may match. Close duplicates and try again." },
   "orderReloadRequired": { "message": "Reload Tab Shelf from chrome://extensions and reopen this panel." },
   "searchPlaceholder": { "message": "Search tabs" },
   "pinsHeading": { "message": "Pins" },

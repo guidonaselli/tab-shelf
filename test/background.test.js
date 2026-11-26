@@ -37,6 +37,7 @@ function background({ overlays = {}, overlayFocus = {}, save } = {}) {
       onAttached: event('attached'),
       onRemoved: event('tabRemoved'),
       onReplaced: event('replaced'),
+      onUpdated: event('updated'),
       sendMessage: async (tabId, message) => { sent.push([tabId, message]); },
     },
     windows: { onRemoved: event('removed') },

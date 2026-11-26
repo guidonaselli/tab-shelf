@@ -36,14 +36,28 @@ function sameTarget(a, b) {
   return Boolean(x && y && x.host === y.host && x.path === y.path && x.search === y.search);
 }
 
+function calendarAccount(raw) {
+  try {
+    const url = new URL(raw);
+    if (url.hostname !== 'calendar.google.com') return null;
+    const account = url.pathname.match(/^\/calendar\/u\/([^/]+)\/r(?:\/|$)/)?.[1];
+    return account === undefined ? null : `${account}\n${url.searchParams.get('authuser') ?? ''}`;
+  } catch {
+    return null;
+  }
+}
+
 export function matchPin(pin, tabs, currentWindowId) {
   const target = normalizeUrl(pin.url);
+  const account = calendarAccount(pin.url);
   if (!target) return;
   let best;
   let bestRank = -1;
   for (const tab of tabs) {
     const url = normalizeUrl(tab.url);
-    if (!url || url.host !== target.host || (url.path !== target.path && !url.path.startsWith(target.path + '/'))) continue;
+    if (!url || url.host !== target.host) continue;
+    if (target.host === 'calendar.google.com' && new URL(pin.url).searchParams.get('authuser') !== new URL(tab.url).searchParams.get('authuser')) continue;
+    if (url.path !== target.path && !url.path.startsWith(target.path + '/') && !(account !== null && account === calendarAccount(tab.url))) continue;
     const rank = (url.path === target.path && url.search === target.search ? 4 : 0) + (tab.windowId === currentWindowId ? 2 : 0) + (tab.active ? 1 : 0);
     if (rank > bestRank) {
       best = tab;
@@ -53,7 +67,13 @@ export function matchPin(pin, tabs, currentWindowId) {
   return best;
 }
 
-export function buildView(windows, pins, { currentWindowId, emptyTitle, pinTabs }) {
+// la última URL vista manda; si ya no hay nada ahí, vale la guardada
+export function pinMatches(pin, lastUrl, tabs, matches) {
+  const found = lastUrl ? tabs.filter((tab) => matches(tab, lastUrl)) : [];
+  return found.length ? found : tabs.filter((tab) => matches(tab, pin.url));
+}
+
+export function buildView(windows, pins, { currentWindowId, emptyTitle, pinTabs, pinUrls = {} }) {
   const normal = windows
     .filter((w) => w.type === 'normal' && !w.incognito)
     .sort((a, b) => (a.left ?? 0) - (b.left ?? 0) || a.id - b.id);
@@ -88,18 +108,20 @@ export function buildView(windows, pins, { currentWindowId, emptyTitle, pinTabs 
       }
     }
     const missing = pins.filter((pin) => !(pin.id in pinTabs));
-    for (const pin of missing) {
-      const exact = matchPin(pin, tabs.filter((tab) => !pinByTab.has(tab.id) && sameTarget(pin.url, tab.url)), currentWindowId);
-      if (exact) {
-        pinByTab.set(exact.id, pin);
-        assigned.set(pin.id, exact.id);
+    const exact = missing.map((pin) => [pin, pinMatches(pin, pinUrls[pin.id], tabs.filter((tab) => !pinByTab.has(tab.id)),
+      (tab, url) => (url === pin.url ? sameTarget(url, tab.url) : tab.url === url))]);
+    for (const [pin, matches] of exact) {
+      if (matches.length === 1 && exact.filter(([, others]) => others.some((tab) => tab.id === matches[0].id)).length === 1) {
+        pinByTab.set(matches[0].id, pin);
+        assigned.set(pin.id, matches[0].id);
       }
     }
-    const candidates = missing.filter((pin) => !assigned.has(pin.id)).map((pin) => [pin, matchPin(pin, tabs.filter((tab) => !pinByTab.has(tab.id)), currentWindowId)]);
-    for (const [pin, tab] of candidates) {
-      if (tab && candidates.filter(([, candidate]) => candidate?.id === tab.id).length === 1) {
-        pinByTab.set(tab.id, pin);
-        assigned.set(pin.id, tab.id);
+    const candidates = missing.filter((pin) => !assigned.has(pin.id)).map((pin) => [pin, pinMatches(pin, pinUrls[pin.id],
+      tabs.filter((tab) => !pinByTab.has(tab.id)), (tab, url) => matchPin({ ...pin, url }, [tab], currentWindowId))]);
+    for (const [pin, matches] of candidates) {
+      if (matches.length === 1 && candidates.filter(([, others]) => others.some((tab) => tab.id === matches[0].id)).length === 1) {
+        pinByTab.set(matches[0].id, pin);
+        assigned.set(pin.id, matches[0].id);
       }
     }
   }

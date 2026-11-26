@@ -13,6 +13,7 @@ async function overlay({ windowId = 7 } = {}) {
   const elements = [];
   const timers = new Map();
   let timerId = 0;
+  let documentFocused = true;
   const target = (name) => ({
     addEventListener: (type, listener) => { listeners[`${name}:${type}`] = listener; },
     dispatchEvent: (event) => listeners[`${name}:${event.type}`](event),
@@ -70,7 +71,7 @@ async function overlay({ windowId = 7 } = {}) {
     documentElement: createElement('html'),
     querySelectorAll: () => [],
     createElement,
-    hasFocus: () => true,
+    hasFocus: () => documentFocused,
   };
   runInNewContext(`${settings}\n${source}`, {
     chrome, document, window: target('window'), location: { hostname: 'example.com' },
@@ -84,6 +85,11 @@ async function overlay({ windowId = 7 } = {}) {
   return {
     panel,
     sent,
+    setDocumentFocus: (value) => { documentFocused = value; },
+    mouseOut: (relatedTarget = null) => listeners['window:mouseout']?.({ relatedTarget }),
+    blur: () => listeners['window:blur']?.({}),
+    blurred: (origin = new URL('chrome-extension://test/').origin, source = panel.children.at(-1)?.contentWindow) =>
+      listeners['window:message']({ origin, source, data: 'zts:blurred' }),
     setWindowId: (value) => { windowId = value; },
     pointerDown: async ({ link = true, target = '', svg = false, ...modifiers } = {}) => {
       const element = createElement(link ? 'a' : 'button');
@@ -387,3 +393,75 @@ for (const [gesture, options] of [
     assert.deepEqual([app.panel.classList.contains('open'), app.sent.at(-1)], [false, { overlay: 'closed' }]);
   });
 }
+
+test('salir de la ventana cancela la apertura pendiente por el borde', async () => {
+  const app = await overlay();
+  await app.hover({ runTimers: false });
+  app.mouseOut();
+  app.finishTimers();
+  await setImmediate();
+  assert.deepEqual([app.panel.classList.contains('open'), app.panel.children.length], [false, 0]);
+});
+
+test('mouseout solo cierra el panel cuando el mouse sale de la ventana', async () => {
+  const app = await overlay();
+  await app.message('zts:reveal');
+  app.mouseOut({});
+  app.finishTimers();
+  assert.equal(app.panel.classList.contains('open'), true);
+  app.mouseOut();
+  assert.equal(app.panel.classList.contains('open'), true);
+  app.finishTimers();
+  assert.deepEqual([app.panel.classList.contains('open'), app.sent.at(-1)], [false, { overlay: 'closed' }]);
+});
+
+for (const [state, prepare] of [
+  ['busy', (app) => app.busy()],
+  ['retenido por Ctrl+clic', (app) => app.pointerDown({ ctrlKey: true })],
+]) {
+  test(`panel ${state} sigue abierto al salir el mouse pero se cierra al perder el foco la ventana`, async () => {
+    const app = await overlay();
+    await app.message('zts:reveal');
+    await prepare(app);
+    app.mouseOut();
+    app.finishTimers();
+    assert.equal(app.panel.classList.contains('open'), true);
+    app.setDocumentFocus(false);
+    app.blur();
+    app.finishTimers();
+    assert.deepEqual([app.panel.classList.contains('open'), app.sent.at(-1)], [false, { overlay: 'closed' }]);
+  });
+}
+
+for (const [signal, send] of [
+  ['blur de la ventana', (app) => app.blur()],
+  ['zts:blurred del iframe', (app) => app.blurred()],
+]) {
+  test(`${signal} conserva el panel si el documento mantiene el foco y lo cierra si lo perdió`, async () => {
+    const app = await overlay();
+    await app.message('zts:reveal');
+    app.busy();
+    send(app);
+    app.finishTimers();
+    assert.equal(app.panel.classList.contains('open'), true);
+    send(app);
+    // el foco se evalúa en el tick siguiente, no al recibir el evento
+    app.setDocumentFocus(false);
+    assert.equal(app.panel.classList.contains('open'), true);
+    app.finishTimers();
+    assert.deepEqual([app.panel.classList.contains('open'), app.sent.at(-1)], [false, { overlay: 'closed' }]);
+  });
+}
+
+test('zts:blurred ignora orígenes y fuentes ajenos al iframe actual', async () => {
+  const app = await overlay();
+  await app.message('zts:reveal');
+  app.setDocumentFocus(false);
+  app.blurred('https://example.com');
+  app.blurred(new URL('chrome-extension://test/').origin, {});
+  app.finishTimers();
+  assert.equal(app.panel.classList.contains('open'), true);
+  app.blurred();
+  app.finishTimers();
+  assert.equal(app.panel.classList.contains('open'), false);
+});
