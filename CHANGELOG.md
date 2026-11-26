@@ -1,5 +1,12 @@
 # Changelog
 
+## 0.5.2
+
+- Fixed pin recovery after navigation, extension reloads and browser restarts, including Google Calendar day changes and account separation.
+- Avoid opening duplicate tabs when a saved pin matches multiple existing tabs.
+- The edge panel now closes when the mouse leaves the browser window or the window loses focus.
+- Clicking a tab pinned in the browser from another window now focuses its window instead of moving it, so it stays pinned.
+
 ## 0.5.0
 
 - Fixed panel transitions and clarified when the extension needs to be reloaded.
